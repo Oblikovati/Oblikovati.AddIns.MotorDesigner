@@ -3,6 +3,7 @@
 package designer
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -11,132 +12,188 @@ import (
 	"oblikovati.org/api/wire"
 )
 
-func TestShowPanelSetsDockableWindow(t *testing.T) {
+func TestShowPanelSetsDockableWindowWithFooterAndPlacement(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
 	if _, err := e.ShowPanel(DefaultSpec()); err != nil {
 		t.Fatalf("ShowPanel: %v", err)
 	}
 	if got := lastCall(h); got != wire.MethodDockableWindowsSet {
-		t.Errorf("last call = %q, want %q", got, wire.MethodDockableWindowsSet)
+		t.Fatalf("last call = %q, want %q", got, wire.MethodDockableWindowsSet)
+	}
+	win, ok := h.lastWindow()
+	if !ok {
+		t.Fatal("expected recorded DockableWindowSpec")
+	}
+	if !win.Visible || win.Dock != types.DockRight {
+		t.Errorf("ShowPanel window Visible=%v Dock=%v, want Visible=true DockRight", win.Visible, win.Dock)
+	}
+	if win.Placement == nil || win.Placement.Startup != types.StartupOnDemand || win.Placement.PreferredWidth != 320 {
+		t.Errorf("Placement = %+v, want StartupOnDemand and PreferredWidth=320", win.Placement)
+	}
+	if win.Footer == nil || win.Footer.PrimaryLabel != "Generate Motor" || win.Footer.PrimaryCommandID != GenerateCommandID {
+		t.Errorf("Footer primary = %+v, want Generate Motor -> %s", win.Footer, GenerateCommandID)
+	}
+	if win.Footer.SecondaryLabel != "Reset" || win.Footer.SecondaryCommandID != ResetCommandID {
+		t.Errorf("Footer secondary = %+v, want Reset -> %s", win.Footer, ResetCommandID)
 	}
 }
 
-func TestPanelControlsHaveGenerateButton(t *testing.T) {
+func TestPanelControlsUseThreeAccordionsAndSegmentedTopology(t *testing.T) {
 	controls, err := panelControls(DefaultSpec())
 	if err != nil {
 		t.Fatalf("panelControls: %v", err)
 	}
-	var btn *wire.PanelControlSpec
-	for i := range controls {
-		if controls[i].Kind == types.PanelButton {
-			btn = &controls[i]
+	if len(controls) != 3 {
+		t.Fatalf("top-level controls = %d, want 3 accordions", len(controls))
+	}
+	wantTitles := []string{
+		"Topology & Requirements",
+		"Magnetic Loading & Magnets",
+		"2D Radial Cross-Section & Live Sizing",
+	}
+	for i, want := range wantTitles {
+		if controls[i].Kind != types.PanelAccordion || controls[i].Title != want {
+			t.Errorf("accordion[%d] = (%v, %q), want (PanelAccordion, %q)", i, controls[i].Kind, controls[i].Title, want)
 		}
 	}
-	if btn == nil {
-		t.Fatalf("no button in panel controls")
+	flat := flattenControls(controls)
+	seg, ok := flat["type"]
+	if !ok || seg.Kind != types.PanelSegmented || len(seg.Options) != 2 {
+		t.Fatalf("topology segmented control = %+v (ok=%v)", seg, ok)
 	}
-	// The Generate button is a command-less panel action (id "generate"); a host CommandID would
-	// register a second ribbon button, which is exactly what this change removes.
-	if btn.CommandID != "" {
-		t.Errorf("Generate button has CommandID %q, want empty (panel action, not a ribbon command)", btn.CommandID)
-	}
-	if btn.ID != generateControlID {
-		t.Errorf("Generate button id = %q, want %q", btn.ID, generateControlID)
+	if seg.Options[0] != "Inrunner" || seg.Options[1] != "Outrunner" {
+		t.Errorf("segmented options = %v, want [Inrunner Outrunner]", seg.Options)
 	}
 }
 
-// generatePanelEvent is the host event for clicking the panel's command-less Generate button:
-// a PanelValueChanged for the generate control id (see clickAddInPanelButton in the head).
-func generatePanelEvent() []byte {
-	return []byte(`{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID +
-		`","controlId":"` + generateControlID + `","value":""}`)
-}
-
-// typeDropdownEvent is the host event for choosing a motor type in the panel's "type" dropdown.
-func typeDropdownEvent(t MotorType) []byte {
-	return []byte(`{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID +
-		`","controlId":"type","value":"` + string(t) + `"}`)
-}
-
-func TestPanelControlsReflectSpecAndResults(t *testing.T) {
+func TestPanelControlsReflectSpecUnitsAndReadouts(t *testing.T) {
 	controls, err := panelControls(DefaultSpec())
 	if err != nil {
 		t.Fatalf("panelControls: %v", err)
 	}
-	joined := joinLabels(controls)
-	for _, want := range []string{"Torque", "Poles", "Slots", "Slot profile", "Bore", "Stator OD", "k_w1"} {
+	joined := joinLabelsRecursive(controls)
+	for _, want := range []string{
+		"Rated Torque", "Rated Speed", "Poles", "Slots", "Stack Length",
+		"Magnet Grade", "Airgap Length", "Pole Embrace", "Slot Profile",
+		"Stator OD × Stack L", "Airgap Bore Ø", "Winding Factor (k_w1)", "Copper Fill / Power",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("panel labels missing %q; got: %s", want, joined)
 		}
 	}
+	flat := flattenControls(controls)
+	wantUnits := map[string]string{
+		"torque": "N·m", "speed": "rpm", "stack_length": "mm",
+		"airgap": "mm", "tooth_b": "T", "yoke_b": "T", "envelope": "mm",
+	}
+	for id, unit := range wantUnits {
+		if got := flat[id].Unit; got != unit {
+			t.Errorf("control %q Unit = %q, want %q", id, got, unit)
+		}
+	}
 }
 
-// TestFormHasEditableControls pins that the design drivers are now EDITABLE controls (dropdowns,
-// value editors, text boxes), not static labels — the form, not an info readout.
-func TestFormHasEditableControls(t *testing.T) {
+func TestFormHasStructuredInspectorWidgets(t *testing.T) {
 	controls, err := panelControls(DefaultSpec())
 	if err != nil {
 		t.Fatalf("panelControls: %v", err)
 	}
 	kinds := map[types.PanelControlKind]int{}
-	for _, c := range controls {
-		kinds[c.Kind]++
+	countKindsRecursive(controls, kinds)
+	if kinds[types.PanelAccordion] != 3 {
+		t.Errorf("accordions = %d, want 3", kinds[types.PanelAccordion])
 	}
-	if kinds[types.PanelDropdown] < 3 { // motor type, magnet grade, steel grade, slot type
-		t.Errorf("want several dropdowns, got %d", kinds[types.PanelDropdown])
+	if kinds[types.PanelSegmented] != 1 {
+		t.Errorf("segmented controls = %d, want 1", kinds[types.PanelSegmented])
 	}
-	if kinds[types.PanelValueEditor] < 3 { // magnet thickness, airgap, slot opening, tooth tip
-		t.Errorf("want several value editors, got %d", kinds[types.PanelValueEditor])
+	if kinds[types.PanelDropdown] < 3 {
+		t.Errorf("dropdowns = %d, want >= 3", kinds[types.PanelDropdown])
 	}
-	if kinds[types.PanelTextBox] < 3 { // torque, speed, poles, slots, flux densities
-		t.Errorf("want several text boxes, got %d", kinds[types.PanelTextBox])
+	if kinds[types.PanelValueEditor] < 8 {
+		t.Errorf("value editors = %d, want >= 8", kinds[types.PanelValueEditor])
+	}
+	if kinds[types.PanelCanvas2D] != 1 {
+		t.Errorf("canvas2d widgets = %d, want 1", kinds[types.PanelCanvas2D])
+	}
+	if kinds[types.PanelReadout] < 4 {
+		t.Errorf("readout rows = %d, want >= 4", kinds[types.PanelReadout])
 	}
 }
 
-// TestApplyControlWritesSpec pins the form→Spec mapping used when the host reports an edit.
-func TestApplyControlWritesSpec(t *testing.T) {
+func TestApplyControlWritesSpecAndStackLength(t *testing.T) {
 	s := DefaultSpec()
 	applyControl(&s, "poles", "14")
 	applyControl(&s, "slots", "12")
 	applyControl(&s, "slot_type", string(SlotRoundBottom))
-	applyControl(&s, "magnet_mm", "5 mm") // unit-bearing value editor
-	applyControl(&s, "type", string(Outrunner))
+	applyControl(&s, "magnet_mm", "5 mm")
+	applyControl(&s, "type", "Outrunner")
 	applyControl(&s, "magnet_arc", "0.7")
+	applyControl(&s, "stack_length", "60 mm")
+	applyControl(&s, "torque", "not-a-number")
 	if s.Poles != 14 || s.Slots != 12 {
 		t.Errorf("poles/slots = %d/%d, want 14/12", s.Poles, s.Slots)
 	}
-	if s.SlotType != SlotRoundBottom {
-		t.Errorf("slot type = %q, want %q", s.SlotType, SlotRoundBottom)
+	if s.SlotType != SlotRoundBottom || s.MagnetMM != 5 || s.Type != Outrunner || s.MagnetArc != 0.7 {
+		t.Errorf("unexpected edited spec: %+v", s)
 	}
-	if s.MagnetMM != 5 {
-		t.Errorf("magnet thickness = %g, want 5 (unit suffix stripped)", s.MagnetMM)
+	if s.TorqueNm != DefaultSpec().TorqueNm {
+		t.Errorf("invalid numeric input overwrote TorqueNm: got %g", s.TorqueNm)
 	}
-	if s.Type != Outrunner || s.MagnetArc != 0.7 {
-		t.Errorf("type/arc = %q/%g, want outrunner/0.7", s.Type, s.MagnetArc)
+	d, err := Compute(s)
+	if err != nil {
+		t.Fatalf("Compute after stack_length edit: %v", err)
+	}
+	if math.Abs(d.StackLength-60.0) > 1e-6 {
+		t.Errorf("computed StackLength = %.6f mm, want 60.0 mm", d.StackLength)
 	}
 }
 
-// TestNotifyPanelEditUpdatesSpec pins that a panel.valueChanged event updates the engine's spec
-// (so the next Generate uses the edited value) without making host calls.
-func TestNotifyPanelEditUpdatesSpec(t *testing.T) {
+func TestNotifyPanelEditUpdatesSpecAndPatchesLiveReadoutsAndSVG(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
-	ev := `{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID + `","controlId":"poles","value":"8"}`
+	ev := `{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID + `","controlId":"poles","value":"14"}`
 	e.Notify([]byte(ev))
-	if got := e.Spec().Poles; got != 8 {
-		t.Errorf("after panel edit, spec poles = %d, want 8", got)
+	if got := e.Spec().Poles; got != 14 {
+		t.Fatalf("after panel edit, spec poles = %d, want 14", got)
 	}
-	if n := h.callCount(); n != 0 {
-		t.Errorf("a panel edit must not call the host, saw %d calls", n)
+	if !h.waitForPatches(1) {
+		t.Fatal("expected dockableWindows.patchControls call after panel.valueChanged")
+	}
+	patch, _ := h.lastPatch()
+	if patch.WindowId != PanelID {
+		t.Errorf("patch WindowId = %q, want %q", patch.WindowId, PanelID)
+	}
+	byID := flattenControls(patch.Controls)
+	canvas := byID[CrossSectionCanvasID]
+	if canvas.Canvas == nil || canvas.Canvas.Kind != types.Canvas2DSchematicSVG {
+		t.Fatalf("missing patched Canvas2DSchematicSVG: %+v", canvas)
+	}
+	if !strings.Contains(canvas.Canvas.SVG, "14-Pole") {
+		t.Errorf("patched SVG did not reflect 14 poles: %s", canvas.Canvas.SVG)
+	}
+	if kw := byID["kw"].Value; kw == "" {
+		t.Errorf("expected patched kw readout, got empty")
 	}
 }
 
-// TestRegisterCommandsRibbonButtonPlusHeadlessGenerate pins the command surface: exactly ONE
-// ribbon button — the "Motor Designer" show button, carrying an SVG glyph and a large-icon
-// style — plus the two HEADLESS generation commands (no icon, no button style, so they stay off
-// the ribbon) that let a script/MCP driver generate via execute_command.
-func TestRegisterCommandsRibbonButtonPlusHeadlessGenerate(t *testing.T) {
+func TestNotifyInvalidPanelEditPatchesErrorCallout(t *testing.T) {
+	h := &fakeHost{}
+	e := NewEngine(h)
+	ev := `{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID + `","controlId":"poles","value":"7"}`
+	e.Notify([]byte(ev))
+	if !h.waitForPatches(1) {
+		t.Fatal("expected error callout patch on invalid pole count")
+	}
+	patch, _ := h.lastPatch()
+	byID := flattenControls(patch.Controls)
+	callout := byID["sizing_status"]
+	if callout.Kind != types.PanelCallout || callout.CalloutSeverity != types.CalloutError {
+		t.Errorf("callout = %+v, want PanelCallout with CalloutError", callout)
+	}
+}
+
+func TestRegisterCommandsLauncherAndHeadlessSynthesis(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
 	if err := e.RegisterCommands(); err != nil {
@@ -150,24 +207,78 @@ func TestRegisterCommandsRibbonButtonPlusHeadlessGenerate(t *testing.T) {
 	if !ok || show.DisplayName != "Motor Designer" || show.ButtonStyle != types.LargeIconButton {
 		t.Fatalf("show button missing/misconfigured: %+v", show)
 	}
-	if !strings.Contains(show.IconSVG, "<svg") || !strings.Contains(show.IconSVG, "viewBox=\"0 0 24 24\"") {
-		t.Errorf("show button must ship a 24×24 SVG glyph, got IconSVG=%q", show.IconSVG)
+	if show.Tab != "Tools" || show.Category != "Electromechanical" || show.Ribbon != types.PartRibbon {
+		t.Errorf("show placement = (%q, %q, %q), want (Part, Tools, Electromechanical)", show.Ribbon, show.Tab, show.Category)
 	}
-	// The two headless generate commands are registered for execute_command but carry no ribbon
-	// styling — the ribbon stays a single button.
-	for _, id := range []string{GenerateCommandID, GenerateOutrunnerCommandID} {
-		gen, ok := byID[id]
-		if !ok {
-			t.Fatalf("headless command %q was not registered", id)
+	if len(show.Ribbons) != 3 || !show.Placement.ShowsInRibbon() {
+		t.Errorf("show Ribbons=%v Placement=%v, want 3 ribbons and ribbon-visible", show.Ribbons, show.Placement)
+	}
+	if !strings.Contains(show.IconSVG, `viewBox="0 0 32 32"`) {
+		t.Errorf("show button must embed cmd-motor-designer-32.svg, got %q", show.IconSVG)
+	}
+	for _, id := range []string{
+		GenerateCommandID, GenerateOutrunnerCommandID,
+		GenerateParallelToothCommandID, GenerateOpenRectCommandID, GenerateRoundBottomCommandID,
+	} {
+		gen, exists := byID[id]
+		if !exists {
+			t.Fatalf("headless synthesis command %q was not registered", id)
 		}
-		if gen.IconSVG != "" || gen.ButtonStyle == types.LargeIconButton {
-			t.Errorf("headless command %q must not be a ribbon button: %+v", id, gen)
+		if gen.Placement != types.PlacementHeadless || gen.Placement.ShowsInRibbon() {
+			t.Errorf("command %q Placement = %v, want PlacementHeadless", id, gen.Placement)
 		}
+		if !strings.Contains(gen.IconSVG, `viewBox="0 0 16 16"`) {
+			t.Errorf("command %q must embed ctl-generate-motor-16.svg", id)
+		}
+	}
+	if rst, exists := byID[ResetCommandID]; !exists || rst.Placement.ShowsInRibbon() {
+		t.Errorf("reset command misconfigured: %+v (exists=%v)", rst, exists)
 	}
 }
 
-// TestNotifyHeadlessGenerateCommandTriggersGeneration pins the scriptable/MCP path: a
-// command.started for MotorDesigner.Generate (no panel interaction) runs a full generation.
+func TestSetupRegistersOnDemandHiddenPanelUntilLauncherInvoked(t *testing.T) {
+	h := &fakeHost{}
+	e := NewEngine(h)
+	if err := e.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if !sawCall(h, wire.MethodCommandsCreate) || !sawCall(h, wire.MethodDockableWindowsSet) {
+		t.Fatalf("Setup must register commands and register the dockable window")
+	}
+	win, ok := h.lastWindow()
+	if !ok || win.Visible {
+		t.Fatalf("Setup must NOT pop panel open eagerly; got Visible=%v", win.Visible)
+	}
+	if win.Placement == nil || win.Placement.Startup != types.StartupOnDemand {
+		t.Errorf("Setup window startup = %+v, want StartupOnDemand", win.Placement)
+	}
+	e.Notify(commandStartedEvent(ShowCommandID))
+	waitFor(func() bool {
+		w, ok := h.lastWindow()
+		return ok && w.Visible
+	})
+	if opened, _ := h.lastWindow(); !opened.Visible {
+		t.Errorf("invoking %s should open the inspector (Visible=true)", ShowCommandID)
+	}
+}
+
+func TestNotifyResetCommandRestoresDefaultSpec(t *testing.T) {
+	h := &fakeHost{}
+	e := NewEngine(h)
+	custom := DefaultSpec()
+	custom.Poles = 16
+	custom.Type = Outrunner
+	e.SetSpec(custom)
+	e.Notify(commandStartedEvent(ResetCommandID))
+	if got := e.Spec(); got != DefaultSpec() {
+		t.Errorf("after Reset command, Spec = %+v, want DefaultSpec", got)
+	}
+	waitFor(func() bool {
+		_, ok := h.lastWindow()
+		return ok
+	})
+}
+
 func TestNotifyHeadlessGenerateCommandTriggersGeneration(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
@@ -175,10 +286,9 @@ func TestNotifyHeadlessGenerateCommandTriggersGeneration(t *testing.T) {
 	if !h.waitForDocs(4) {
 		t.Fatalf("headless Generate command should have built the assembly; docs=%d", h.docCount())
 	}
+	waitForStatus(h)
 }
 
-// TestNotifyHeadlessGenerateOutrunnerForcesTopology pins that MotorDesigner.GenerateOutrunner
-// generates the outrunner topology regardless of the current spec, mirroring the dropdown.
 func TestNotifyHeadlessGenerateOutrunnerForcesTopology(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
@@ -192,10 +302,6 @@ func TestNotifyHeadlessGenerateOutrunnerForcesTopology(t *testing.T) {
 	}
 }
 
-// TestHeadlessSlotTypeCommandsSelectProfile pins that each headless slot-profile command builds
-// the matching tooth: the body dimension switches (tooth_width for the parallel/open profiles vs
-// tooth_angle for the radial round-bottom), and the shoe dimension (tip_chord) is present only for
-// the semi-closed profiles, absent for the open-rectangular slot.
 func TestHeadlessSlotTypeCommandsSelectProfile(t *testing.T) {
 	cases := []struct {
 		cmd     string
@@ -232,46 +338,64 @@ func TestHeadlessSlotTypeCommandsSelectProfile(t *testing.T) {
 	}
 }
 
-// commandStartedEvent builds the host's command.started event payload for a command id.
-func commandStartedEvent(id string) []byte {
-	return []byte(`{"type":"` + wire.EventCommandStarted + `","command":"` + id + `"}`)
-}
-
-// TestNotifyGenerateRespectsTypeDropdown is the regression for the reported bug: choosing
-// "outrunner" in the panel's type dropdown must be honoured by Generate. It drives the dropdown
-// edit then the Generate action and checks the published program carries the OUTRUNNER slot-bottom
-// formula (slot bottoms inside the bore), which only the outrunner layout emits.
-func TestNotifyGenerateRespectsTypeDropdown(t *testing.T) {
+func TestNotifyGenerateRespectsTopologySegmentedEdit(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
-	e.Notify(typeDropdownEvent(Outrunner)) // pick outrunner in the form
-	e.Notify(generatePanelEvent())         // then Generate
+	e.Notify(typeDropdownEvent(Outrunner))
+	_ = h.waitForPatches(1)
+	e.Notify(generatePanelEvent())
 	if !h.waitForDocs(4) {
 		t.Fatalf("generation did not complete; docs=%d", h.docCount())
 	}
-	waitForStatus(h) // generation goroutine has finished once it reports its outcome
+	waitForStatus(h)
 	expr, ok := h.paramExpression("slot_bottom_r")
-	if !ok {
-		t.Fatal("slot_bottom_r was never published; cannot confirm the motor type was respected")
-	}
-	if expr != "bore_r - slot_depth" {
-		t.Errorf("slot_bottom_r = %q, want outrunner formula \"bore_r - slot_depth\" — type dropdown ignored", expr)
+	if !ok || expr != "bore_r - slot_depth" {
+		t.Errorf("slot_bottom_r = %q (ok=%v), want outrunner formula \"bore_r - slot_depth\"", expr, ok)
 	}
 }
 
-func TestSetupRegistersCommandAndShowsPanel(t *testing.T) {
+func TestNotifySurfacesGenerateSuccessAndFailureOnStatusBar(t *testing.T) {
+	hOK := &fakeHost{}
+	NewEngine(hOK).Notify(generatePanelEvent())
+	if !hOK.waitForDocs(4) {
+		t.Fatalf("generation did not complete; docs=%d", hOK.docCount())
+	}
+	waitForStatus(hOK)
+	if msg := hOK.lastStatus(); !strings.Contains(msg, "generated") {
+		t.Errorf("status should report success, got %q", msg)
+	}
+
+	hFail := &fakeHost{failOn: wire.MethodDocumentsCreate}
+	NewEngine(hFail).Notify(generatePanelEvent())
+	waitForStatus(hFail)
+	if msg := hFail.lastStatus(); !strings.Contains(msg, "failed") {
+		t.Errorf("status should report failure, got %q", msg)
+	}
+}
+
+func TestNotifyIgnoresUnrelatedEvents(t *testing.T) {
 	h := &fakeHost{}
 	e := NewEngine(h)
-	if err := e.Setup(); err != nil {
-		t.Fatalf("Setup: %v", err)
+	e.Notify([]byte(`{"type":"selection.changed","count":3}`))
+	e.Notify([]byte(`not json`))
+	time.Sleep(50 * time.Millisecond)
+	if n := h.callCount(); n != 0 {
+		t.Errorf("unrelated events must not drive the host, saw %d calls", n)
 	}
-	// Setup must register the command AND set the dockable window — both, in order.
-	if !sawCall(h, wire.MethodCommandsCreate) {
-		t.Errorf("Setup did not register the Generate command")
-	}
-	if !sawCall(h, wire.MethodDockableWindowsSet) {
-		t.Errorf("Setup did not show the dockable panel")
-	}
+}
+
+func generatePanelEvent() []byte {
+	return []byte(`{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID +
+		`","controlId":"` + generateControlID + `","value":""}`)
+}
+
+func typeDropdownEvent(t MotorType) []byte {
+	return []byte(`{"type":"` + wire.EventPanelValueChanged + `","windowId":"` + PanelID +
+		`","controlId":"type","value":"` + string(t) + `"}`)
+}
+
+func commandStartedEvent(id string) []byte {
+	return []byte(`{"type":"` + wire.EventCommandStarted + `","command":"` + id + `"}`)
 }
 
 func sawCall(h *fakeHost, method string) bool {
@@ -285,56 +409,12 @@ func sawCall(h *fakeHost, method string) bool {
 	return false
 }
 
-func TestNotifyGenerateCommandTriggersGeneration(t *testing.T) {
-	h := &fakeHost{}
-	e := NewEngine(h)
-	e.Notify(generatePanelEvent()) // command-less Generate button → panel action → generation on its own goroutine
-	if !h.waitForDocs(1) {
-		t.Errorf("Generate command should have created a document; docs=%d", h.docCount())
-	}
-}
-
-func TestNotifySurfacesGenerateSuccessOnStatusBar(t *testing.T) {
-	h := &fakeHost{}
-	e := NewEngine(h)
-	e.Notify(generatePanelEvent())
-	if !h.waitForDocs(4) { // 3 parts + 1 assembly
-		t.Fatalf("generation did not complete; docs=%d", h.docCount())
-	}
-	waitForStatus(h)
-	if msg := h.lastStatus(); !strings.Contains(msg, "generated") {
-		t.Errorf("status should report success, got %q", msg)
-	}
-}
-
-func TestNotifySurfacesGenerateFailureOnStatusBar(t *testing.T) {
-	h := &fakeHost{failOn: wire.MethodDocumentsCreate}
-	e := NewEngine(h)
-	e.Notify(generatePanelEvent())
-	waitForStatus(h)
-	if msg := h.lastStatus(); !strings.Contains(msg, "failed") {
-		t.Errorf("status should report the failure, got %q", msg)
-	}
-}
-
-// waitForStatus spins (up to ~2s) until a status.setText message has been recorded.
 func waitForStatus(h *fakeHost) {
 	for i := 0; i < 200; i++ {
 		if h.lastStatus() != "" {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestNotifyIgnoresUnrelatedEvents(t *testing.T) {
-	h := &fakeHost{}
-	e := NewEngine(h)
-	e.Notify([]byte(`{"type":"selection.changed","count":3}`))
-	e.Notify([]byte(`not json`))
-	time.Sleep(50 * time.Millisecond) // let any (erroneously) spawned goroutine run
-	if n := h.callCount(); n != 0 {
-		t.Errorf("unrelated events must not drive the host, saw %d calls", n)
 	}
 }
 
@@ -347,11 +427,42 @@ func lastCall(h *fakeHost) string {
 	return h.calls[len(h.calls)-1]
 }
 
-func joinLabels(controls []wire.PanelControlSpec) string {
-	var b strings.Builder
-	for _, c := range controls {
-		b.WriteString(c.Text)
-		b.WriteString(" | ")
+func flattenControls(controls []wire.PanelControlSpec) map[string]wire.PanelControlSpec {
+	out := map[string]wire.PanelControlSpec{}
+	var walk func([]wire.PanelControlSpec)
+	walk = func(items []wire.PanelControlSpec) {
+		for _, c := range items {
+			if c.ID != "" {
+				out[c.ID] = c
+			}
+			walk(c.Children)
+		}
 	}
+	walk(controls)
+	return out
+}
+
+func countKindsRecursive(controls []wire.PanelControlSpec, counts map[types.PanelControlKind]int) {
+	for _, c := range controls {
+		counts[c.Kind]++
+		countKindsRecursive(c.Children, counts)
+	}
+}
+
+func joinLabelsRecursive(controls []wire.PanelControlSpec) string {
+	var b strings.Builder
+	var walk func([]wire.PanelControlSpec)
+	walk = func(items []wire.PanelControlSpec) {
+		for _, c := range items {
+			if c.Title != "" {
+				b.WriteString(c.Title + " | ")
+			}
+			if c.Text != "" {
+				b.WriteString(c.Text + " | ")
+			}
+			walk(c.Children)
+		}
+	}
+	walk(controls)
 	return b.String()
 }

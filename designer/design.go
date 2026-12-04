@@ -108,15 +108,21 @@ func (d *Design) sizeElectricLoading(s Spec) {
 	d.ElectricLoad = d.ShearStress * math.Sqrt2 / (s.AirgapB * kw)
 }
 
+// Representative forced-convection winding excitation constants shared by rough sizing,
+// inspector readouts, and CAE metadata attributes.
+const (
+	defaultCurrentDensityAmm2 = 7.0  // forced-convection RMS current density [A/mm^2]
+	defaultSlotFillFactor     = 0.40 // copper slot fill factor [-]
+)
+
 // sizeSlots sets the single-slot area and the radial slot depth from the electric loading
 // using a representative current density and fill factor (the rough-design closure that
 // calculate.ts derives from the cooling preset; we use forced-convection defaults).
 func (d *Design) sizeSlots(s Spec) {
-	const jSI = 7e6   // A/m^2 — forced-convection current density (presets.ts forced.J=7 A/mm^2)
-	const kFill = 0.4 // slot fill factor [-]
+	jSI := defaultCurrentDensityAmm2 * 1e6
 	tauS := d.SlotPitch / 1000
 	niSlot := d.ElectricLoad * tauS
-	slotAreaM2 := niSlot / (jSI * kFill)
+	slotAreaM2 := niSlot / (jSI * defaultSlotFillFactor)
 	d.SlotAreaMM2 = slotAreaM2 * 1e6
 	toothWM := d.ToothWidth / 1000
 	slotHM := slotHeightQuadratic(slotAreaM2, tauS, toothWM, s.Slots)

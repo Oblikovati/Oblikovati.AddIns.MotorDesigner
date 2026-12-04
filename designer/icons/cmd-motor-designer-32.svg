@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Motor Designer">
+  <title>Motor Designer</title>
+  <desc>Open Parametric Electric Motor Sizing &amp; Synthesis Inspector.</desc>
+  <g id="layer-body">
+    <circle cx="16" cy="16" r="12.0" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="1.2"/>
+    <circle cx="16" cy="16" r="7.8" class="f-icon-void-side s-icon-body-stroke" fill="#3A404F" stroke="#181B22" stroke-width="1.0"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M16,5.8 V8.8 M16,23.2 V26.2 M5.8,16 H8.8 M23.2,16 H26.2 M8.8,8.8 L11.0,11.0 M21.0,21.0 L23.2,23.2 M23.2,8.8 L21.0,11.0 M11.0,21.0 L8.8,23.2" class="s-accent-work" stroke="#F59E0B" stroke-width="2.0" stroke-linecap="round"/>
+    <circle cx="16" cy="16" r="4.6" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.1"/>
+    <circle cx="16" cy="16" r="1.8" class="f-accent-selection-bright" fill="#2DD4BF"/>
+  </g>
+</svg>

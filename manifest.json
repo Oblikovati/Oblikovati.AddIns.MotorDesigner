@@ -1,11 +1,13 @@
 {
   "id": "com.oblikovati.motor-designer",
   "displayName": "Oblikovati Motor Designer",
-  "version": "0.69.0",
+  "version": "0.70.0",
   "description": "Parametrically designs rough (~20% accuracy) electric-motor cross-sections \u2014 stator slots/teeth/yoke, rotor poles/back-iron, surface/interior permanent magnets \u2014 from a handful of requirement inputs, exposes the design options in a dockable window, and drives the host (parameters + sketches + features) to generate the first-pass 3D geometry for downstream FEMM magnetostatic optimization.",
   "license": "GPL-2.0-only",
   "sourceRepo": "https://github.com/Oblikovati/Oblikovati.AddIns.MotorDesigner",
-  "apiCompat": "0.167",
+  "apiCompat": "0.168",
+  "uiTier": "inspector",
+  "iconSvg": "icon.svg",
   "capabilities": [
     "commands",
     "documents",
@@ -15,6 +17,7 @@
     "features",
     "body",
     "materials",
+    "attributes",
     "dockableWindows"
   ]
 }

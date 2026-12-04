@@ -32,18 +32,22 @@ type Engine struct {
 }
 
 // NewEngine binds the engine to the host transport, seeded with the default design.
+//
+//	eng := designer.NewEngine(caller)
 func NewEngine(host HostCaller) *Engine {
 	return &Engine{host: host, api: client.New(host), spec: DefaultSpec()}
 }
 
 // API exposes the underlying typed client (used by the dockable-window + geometry code).
+//
+//	c := eng.API()
 func (e *Engine) API() *client.Client { return e.api }
 
-// RegisterCommands registers the add-in's one ribbon button — a "Motor Designer" button (with
-// its own SVG glyph) that opens the design window — plus two unplaced headless generation
-// commands. Interactive generation runs from inside the window (the panel's Generate button), so
-// the ribbon stays one button; the headless commands give a script or the MCP bridge a way to
-// generate via execute_command without panel interaction (which a non-interactive driver cannot do).
+// RegisterCommands registers the add-in's single Tier 3 Inspector launcher button on the
+// Tools > Electromechanical ribbon panel across ZeroDoc, Part, and Assembly ribbons, plus
+// the headless synthesis commands and panel-footer Reset action.
+//
+//	err := eng.RegisterCommands()
 func (e *Engine) RegisterCommands() error {
 	if err := e.createShowCommand(); err != nil {
 		return err
@@ -51,55 +55,90 @@ func (e *Engine) RegisterCommands() error {
 	return e.createGenerateCommands()
 }
 
-// createShowCommand registers the single ribbon button that opens the design window.
+// createShowCommand registers the single ribbon launcher that opens the inspector on demand.
 func (e *Engine) createShowCommand() error {
 	_, err := e.api.Commands().Create(wire.CreateCommandArgs{
-		ID:          ShowCommandID,
-		DisplayName: "Motor Designer",
-		Category:    "Motor Designer",
-		Tooltip:     "Open the Motor Designer window to size and generate a motor.",
-		IconSVG:     motorIconSVG,
-		ButtonStyle: types.LargeIconButton,
+		ID:              ShowCommandID,
+		DisplayName:     "Motor Designer",
+		Ribbon:          types.PartRibbon,
+		Ribbons:         []types.RibbonKey{types.ZeroDocRibbon, types.PartRibbon, types.AssemblyRibbon},
+		Tab:             "Tools",
+		Category:        "Electromechanical",
+		Placement:       types.PlacementRibbon,
+		Tooltip:         "Open the Motor Designer inspector to size and synthesize a parametric motor.",
+		TooltipTitle:    "Motor Designer",
+		TooltipExpanded: "Size a radial-flux PMSM cross-section and synthesize its 3D stator, rotor, and magnet assembly.",
+		IconSVG:         cmdMotorDesignerSVG,
+		IconSmallSVG:    ctlInrunnerSVG,
+		ButtonStyle:     types.LargeIconButton,
 	})
 	return err
 }
 
-// createGenerateCommands registers the headless generation commands (no ribbon placement, so the
-// ribbon stays one button). execute_command on either fires a generation through the same Notify
-// path as the panel's Generate button.
-func (e *Engine) createGenerateCommands() error {
-	for _, c := range []struct{ id, name string }{
+// headlessCommand pairs a synthesis command ID with its human-readable description.
+type headlessCommand struct {
+	id   string
+	name string
+}
+
+// headlessGenerateCommands lists the five internal synthesis commands kept off the ribbon.
+func headlessGenerateCommands() []headlessCommand {
+	return []headlessCommand{
 		{GenerateCommandID, "Generate Motor"},
 		{GenerateOutrunnerCommandID, "Generate Outrunner Motor"},
 		{GenerateParallelToothCommandID, "Generate Parallel-Tooth Slots"},
 		{GenerateOpenRectCommandID, "Generate Open-Rectangular Slots"},
 		{GenerateRoundBottomCommandID, "Generate Round-Bottom Slots"},
-	} {
+	}
+}
+
+// createGenerateCommands registers the five headless generation commands (PlacementHeadless so
+// they never spill onto the ribbon) plus the panel footer's Reset action command.
+func (e *Engine) createGenerateCommands() error {
+	for _, c := range headlessGenerateCommands() {
 		if _, err := e.api.Commands().Create(wire.CreateCommandArgs{
-			ID: c.id, DisplayName: c.name, Category: "Motor Designer", Tooltip: c.name,
+			ID:           c.id,
+			DisplayName:  c.name,
+			Tooltip:      c.name,
+			IconSVG:      ctlGenerateMotorSVG,
+			IconSmallSVG: ctlGenerateMotorSVG,
+			Placement:    types.PlacementHeadless,
 		}); err != nil {
 			return err
 		}
 	}
-	return nil
+	return e.createResetCommand()
 }
 
-// Setup performs the one-time host-facing initialization: register the Generate command
-// and show the design-options panel. It MUST NOT run on the host's session goroutine
-// (e.g. directly inside the C-ABI Activate) — those host calls block until the frame loop
-// drains the dispatcher, so calling them on the session goroutine before the loop starts
-// deadlocks the head. The cgo shell runs Setup on its own goroutine, where the live frame
-// loop drains the calls (mirroring how the MCP bridge serves on a goroutine). Errors are
-// returned for logging; partial setup never crashes the host.
+// createResetCommand registers the panel footer's Secondary Reset action off the ribbon.
+func (e *Engine) createResetCommand() error {
+	_, err := e.api.Commands().Create(wire.CreateCommandArgs{
+		ID:          ResetCommandID,
+		DisplayName: "Reset Motor Parameters",
+		Tooltip:     "Restore all Motor Designer inspector inputs to their default values.",
+		Placement:   types.PlacementPanelAction,
+	})
+	return err
+}
+
+// Setup performs the one-time host-facing initialization: register the ribbon launcher +
+// headless commands and register the Right Dock inspector in StartupOnDemand hidden mode
+// (so cold startup never pops the panel open eagerly). It MUST NOT run on the host's
+// session goroutine (e.g. directly inside the C-ABI Activate) because host calls block
+// until the frame loop drains the dispatcher.
+//
+//	go func() { _ = eng.Setup() }()
 func (e *Engine) Setup() error {
 	if err := e.RegisterCommands(); err != nil {
 		return err
 	}
-	_, err := e.ShowPanel(e.Spec())
+	_, err := e.registerPanel(e.Spec())
 	return err
 }
 
 // Spec returns a copy of the engine's current design spec.
+//
+//	current := eng.Spec()
 func (e *Engine) Spec() Spec {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -107,24 +146,23 @@ func (e *Engine) Spec() Spec {
 }
 
 // SetSpec replaces the engine's current design spec.
+//
+//	eng.SetSpec(designer.DefaultSpec())
 func (e *Engine) SetSpec(s Spec) {
 	e.mu.Lock()
 	e.spec = s
 	e.mu.Unlock()
 }
 
-// Notify receives host event bytes. A command.started carrying the Generate command runs
-// the geometry generation for the current spec; everything else is ignored.
+// Notify receives host event bytes and dispatches command triggers, live inspector edits,
+// and saved-assembly activations.
 //
 // CRITICAL: Notify is invoked ON the host's session goroutine (events are emitted from
-// inside the frame loop). A host call from this goroutine blocks until the frame loop
-// drains the dispatcher — which cannot happen while we're still inside it — so doing the
-// generation inline deadlocks every host call (the empty-geometry symptom). The work is
-// therefore dispatched to a SEPARATE goroutine, where the live frame loop drains its host
-// calls normally. A guard coalesces overlapping triggers so one run is in flight at a time.
+// inside the frame loop). Any outbound host RPC from this goroutine deadlocks the frame
+// loop, so all host calls (ShowPanel, PatchControls, LoadSpec, Generate) run on separate
+// goroutines while in-memory Spec edits commit synchronously under e.mu.
 //
-// A run's outcome is surfaced on the host status bar (success or the error message), so a
-// failed generation is visible to the user rather than silently producing nothing.
+//	eng.Notify(rawEventJSON)
 func (e *Engine) Notify(ev []byte) {
 	var hdr struct {
 		Type string `json:"type"`
@@ -138,9 +176,6 @@ func (e *Engine) Notify(ev []byte) {
 	case wire.EventPanelValueChanged:
 		e.handlePanelEdit(ev)
 	case wire.EventDocumentActivated:
-		// Loading/activating a motor assembly repopulates the form from its stored Spec. This
-		// needs host calls (read attributes + re-show the panel), which deadlock on the session
-		// goroutine, so it runs on its own goroutine.
 		go e.handleDocumentActivated(ev)
 	}
 }
@@ -153,13 +188,7 @@ func (e *Engine) handleDocumentActivated(ev []byte) {
 	var a struct {
 		ID uint64 `json:"id"`
 	}
-	if json.Unmarshal(ev, &a) != nil {
-		return
-	}
-	e.mu.Lock()
-	generating := e.generating
-	e.mu.Unlock()
-	if generating {
+	if json.Unmarshal(ev, &a) != nil || e.isGenerating() {
 		return
 	}
 	spec, ok, err := e.LoadSpec(a.ID)
@@ -170,10 +199,16 @@ func (e *Engine) handleDocumentActivated(ev []byte) {
 	_, _ = e.ShowPanel(spec)
 }
 
-// handleCommand routes the add-in's commands: the "Motor Designer" button (re)opens the design
-// window; the headless Generate / GenerateOutrunner commands run a generation directly (the
-// scriptable/MCP path). All host work is dispatched off the session goroutine — ShowPanel makes
-// host calls (which deadlock inline, see Notify), and runGenerate already spawns its own goroutine.
+// isGenerating reports whether a synthesis run is currently in flight.
+func (e *Engine) isGenerating() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.generating
+}
+
+// handleCommand routes the add-in's commands: the "Motor Designer" launcher opens the
+// inspector on demand; Reset restores DefaultSpec; the headless Generate commands run
+// synthesis off the session goroutine.
 func (e *Engine) handleCommand(ev []byte) {
 	var c struct {
 		Command string `json:"command"`
@@ -185,14 +220,28 @@ func (e *Engine) handleCommand(ev []byte) {
 		e.generateWithSlotType(st)
 		return
 	}
-	switch c.Command {
+	e.dispatchCoreCommand(c.Command)
+}
+
+// dispatchCoreCommand handles the non-slot-profile commands registered by the add-in.
+func (e *Engine) dispatchCoreCommand(commandID string) {
+	switch commandID {
 	case ShowCommandID:
 		go func() { _, _ = e.ShowPanel(e.Spec()) }()
+	case ResetCommandID:
+		e.resetSpec()
 	case GenerateCommandID:
 		e.runGenerate()
 	case GenerateOutrunnerCommandID:
 		e.generateOutrunner()
 	}
+}
+
+// resetSpec restores DefaultSpec and refreshes the inspector window off the session goroutine.
+func (e *Engine) resetSpec() {
+	def := DefaultSpec()
+	e.SetSpec(def)
+	go func() { _, _ = e.ShowPanel(def) }()
 }
 
 // generateWithSlotType sets the stator slot profile on the current spec, then generates — the
@@ -205,7 +254,7 @@ func (e *Engine) generateWithSlotType(st SlotType) {
 }
 
 // generateOutrunner forces the outrunner topology onto the current spec, then generates — the
-// headless counterpart of choosing "Outrunner" in the panel's motor-type dropdown.
+// headless counterpart of choosing "Outrunner" in the panel's topology segmented control.
 func (e *Engine) generateOutrunner() {
 	e.mu.Lock()
 	e.spec.Type = Outrunner
@@ -213,10 +262,9 @@ func (e *Engine) generateOutrunner() {
 	e.runGenerate()
 }
 
-// handlePanelEdit handles one panel interaction. The Generate button (a command-less panel
-// action) starts a generation of the current spec; every other control is a field edit written
-// back into the spec. Field edits only mutate the spec (no host call), so they are safe on the
-// session goroutine; runGenerate dispatches the host work to its own goroutine.
+// handlePanelEdit commits an inspector field edit synchronously into Spec, then asynchronously
+// patches the 2D radial cross-section SVG and sizing readouts via PatchControls. Legacy
+// panel-action clicks on generate/reset controls remain supported alongside footer commands.
 func (e *Engine) handlePanelEdit(ev []byte) {
 	var p struct {
 		WindowId  string `json:"windowId"`
@@ -226,19 +274,39 @@ func (e *Engine) handlePanelEdit(ev []byte) {
 	if json.Unmarshal(ev, &p) != nil || p.WindowId != PanelID {
 		return
 	}
-	if p.ControlId == generateControlID {
-		e.runGenerate()
+	if e.handleLegacyPanelAction(p.ControlId) {
 		return
 	}
 	e.mu.Lock()
 	applyControl(&e.spec, p.ControlId, p.Value)
+	spec := e.spec
 	e.mu.Unlock()
+	go e.patchLiveSizing(spec)
+}
+
+// handleLegacyPanelAction handles direct panel-action control clicks ("generate" / "reset").
+func (e *Engine) handleLegacyPanelAction(controlID string) bool {
+	switch controlID {
+	case generateControlID:
+		e.runGenerate()
+		return true
+	case resetControlID:
+		e.resetSpec()
+		return true
+	default:
+		return false
+	}
+}
+
+// patchLiveSizing pushes updated 2D cross-section SVG, readouts, and callout diagnostics
+// into the existing inspector window without rebuilding editable controls.
+func (e *Engine) patchLiveSizing(s Spec) {
+	_, _ = e.api.DockableWindows().PatchControls(PanelID, liveSizingPatch(s))
 }
 
 // runGenerate launches a generation pass on its own goroutine (never the session goroutine —
-// see Notify) for the CURRENT spec, so the motor-type dropdown (and every other edited field)
-// is honoured. The generating flag coalesces overlapping triggers so at most one run is in
-// flight.
+// see Notify) for the CURRENT spec, so every edited field is honoured. The generating flag
+// coalesces overlapping triggers so at most one run is in flight.
 func (e *Engine) runGenerate() {
 	e.mu.Lock()
 	if e.generating {
@@ -259,8 +327,7 @@ func (e *Engine) runGenerate() {
 
 // reportOutcome surfaces a Generate run's result on the host status bar — a one-line
 // summary on success, the error message on failure — so a bad design is visible rather
-// than silently producing nothing. Status updates are best-effort (a status failure must
-// not mask the original outcome).
+// than silently producing nothing. Status updates are best-effort.
 func (e *Engine) reportOutcome(res *GenerateResult, err error) {
 	if err != nil {
 		_, _ = e.api.Status().SetText("Motor Designer: generation failed — " + err.Error())
