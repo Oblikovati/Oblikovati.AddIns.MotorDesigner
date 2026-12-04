@@ -19,30 +19,33 @@ import (
 // It is the single mock for this package's host I/O (no inline stubs), mutex-guarded
 // because Notify dispatches generation onto its own goroutine.
 type fakeHost struct {
-	mu          sync.Mutex
-	calls       []string                   // every method name, in order
-	entities    []wire.AddSketchEntityArgs // sketch.addEntity requests, decoded
-	constraints []wire.AddConstraintArgs   // sketch.addConstraint requests, decoded
-	dimensions  []wire.AddDimensionArgs    // sketch.addDimension requests, decoded
-	featureArgs []wire.AddFeatureArgs      // features.add requests, decoded (kind + raw args)
-	commands    []wire.CreateCommandArgs   // commands.create requests, decoded (id + icon + style)
-	entitySeq   uint64                     // running sketch entity-id sequence (AddSketchEntityResult.EntityID)
-	pointSeq    uint64                     // running sketch point-id sequence (AddSketchEntityResult.PointIDs)
-	params      []wire.ParameterSetArgs    // parameters.add/set requests, decoded
-	derived     []derivedLink              // parameters.derivedTables.add requests (which doc linked what)
-	assigned    []string                   // material ids assigned (model.assignMaterial)
-	placed      []string                   // occurrence names placed (assembly.place)
-	statusText  []string                   // status.setText messages, in order
-	attrs       map[string]string          // "<doc>/<set>/<name>" -> string value (attributes.set)
-	docTypes    []string                   // every created document's type, in order
-	features    int                        // features.add calls
-	failOn      string                     // method to fail (error-path tests); "" = none
-	existing    []wire.ParameterInfo       // parameters.list reply
-	nextDoc     uint64                     // id stamped on the next documents.create reply
-	featSeq     uint64                     // running feature-id sequence (model.tree)
-	sketchByID  map[uint64]int             // sketch count per active doc (for sketch indices)
-	bodiesByDoc map[uint64]int             // cumulative body count per doc (mirrors the host's extrude reply)
-	activeDoc   uint64                     // currently active document id
+	mu           sync.Mutex
+	calls        []string                               // every method name, in order
+	entities     []wire.AddSketchEntityArgs             // sketch.addEntity requests, decoded
+	constraints  []wire.AddConstraintArgs               // sketch.addConstraint requests, decoded
+	dimensions   []wire.AddDimensionArgs                // sketch.addDimension requests, decoded
+	featureArgs  []wire.AddFeatureArgs                  // features.add requests, decoded (kind + raw args)
+	commands     []wire.CreateCommandArgs               // commands.create requests, decoded (id + icon + style)
+	entitySeq    uint64                                 // running sketch entity-id sequence (AddSketchEntityResult.EntityID)
+	pointSeq     uint64                                 // running sketch point-id sequence (AddSketchEntityResult.PointIDs)
+	params       []wire.ParameterSetArgs                // parameters.add/set requests, decoded
+	derived      []derivedLink                          // parameters.derivedTables.add requests (which doc linked what)
+	assigned     []string                               // material ids assigned (model.assignMaterial)
+	placed       []string                               // occurrence names placed (assembly.place)
+	statusText   []string                               // status.setText messages, in order
+	windows      []wire.DockableWindowSpec              // dockableWindows.set specs, in order
+	patches      []wire.PatchDockableWindowControlsArgs // dockableWindows.patchControls calls, in order
+	attrs        map[string]string                      // "<doc>/<set>/<name>" -> string value (attributes.set)
+	attrVariants map[string]types.Variant               // "<doc>/<set>/<name>" -> typed Variant (attributes.set)
+	docTypes     []string                               // every created document's type, in order
+	features     int                                    // features.add calls
+	failOn       string                                 // method to fail (error-path tests); "" = none
+	existing     []wire.ParameterInfo                   // parameters.list reply
+	nextDoc      uint64                                 // id stamped on the next documents.create reply
+	featSeq      uint64                                 // running feature-id sequence (model.tree)
+	sketchByID   map[uint64]int                         // sketch count per active doc (for sketch indices)
+	bodiesByDoc  map[uint64]int                         // cumulative body count per doc (mirrors the host's extrude reply)
+	activeDoc    uint64                                 // currently active document id
 }
 
 func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
@@ -98,8 +101,12 @@ func (h *fakeHost) dispatch(method string, req []byte) ([]byte, error) {
 		return h.setAttr(req)
 	case wire.MethodAttributesGet:
 		return h.getAttr(req)
+	case wire.MethodDockableWindowsSet:
+		return h.recordWindow(req)
+	case wire.MethodDockableWindowsPatchControls:
+		return h.recordPatch(req)
 	default:
-		return []byte("{}"), nil // dockableWindows.set etc. return no body the engine reads
+		return []byte("{}"), nil
 	}
 }
 
@@ -249,8 +256,13 @@ func (h *fakeHost) setAttr(req []byte) ([]byte, error) {
 	if h.attrs == nil {
 		h.attrs = map[string]string{}
 	}
+	if h.attrVariants == nil {
+		h.attrVariants = map[string]types.Variant{}
+	}
+	key := attrKey(a.Document, a.Set, a.Name)
 	val, _ := a.Value.Str()
-	h.attrs[attrKey(a.Document, a.Set, a.Name)] = val
+	h.attrs[key] = val
+	h.attrVariants[key] = a.Value
 	return json.Marshal(wire.AttributeResult{Attribute: wire.AttributeInfo{Set: a.Set, Name: a.Name, Value: a.Value}, Found: true})
 }
 
@@ -259,15 +271,33 @@ func (h *fakeHost) getAttr(req []byte) ([]byte, error) {
 	if err := json.Unmarshal(req, &a); err != nil {
 		return nil, err
 	}
-	val, ok := h.attrs[attrKey(a.Document, a.Set, a.Name)]
+	v, ok := h.attrVariants[attrKey(a.Document, a.Set, a.Name)]
 	if !ok {
 		// Mirror the router: an absent attribute still serializes a valid (empty-string)
 		// variant so the typed client decodes the reply; Found=false is the signal.
 		empty := wire.AttributeInfo{Value: types.StringVariant("")}
 		return json.Marshal(wire.AttributeResult{Attribute: empty, Found: false})
 	}
-	info := wire.AttributeInfo{Set: a.Set, Name: a.Name, Value: types.StringVariant(val)}
+	info := wire.AttributeInfo{Set: a.Set, Name: a.Name, Value: v}
 	return json.Marshal(wire.AttributeResult{Attribute: info, Found: true})
+}
+
+func (h *fakeHost) recordWindow(req []byte) ([]byte, error) {
+	var a wire.SetDockableWindowArgs
+	if err := json.Unmarshal(req, &a); err != nil {
+		return nil, err
+	}
+	h.windows = append(h.windows, a.Window)
+	return json.Marshal(wire.OKResult{OK: true})
+}
+
+func (h *fakeHost) recordPatch(req []byte) ([]byte, error) {
+	var a wire.PatchDockableWindowControlsArgs
+	if err := json.Unmarshal(req, &a); err != nil {
+		return nil, err
+	}
+	h.patches = append(h.patches, a)
+	return json.Marshal(wire.OKResult{OK: true})
 }
 
 func attrKey(doc uint64, set, name string) string {
@@ -368,6 +398,48 @@ func (h *fakeHost) waitForDocs(n int) bool {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return false
+}
+
+// lastWindow returns the most recent DockableWindowSpec sent to dockableWindows.set.
+func (h *fakeHost) lastWindow() (wire.DockableWindowSpec, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.windows) == 0 {
+		return wire.DockableWindowSpec{}, false
+	}
+	return h.windows[len(h.windows)-1], true
+}
+
+// waitForPatches spins (up to ~2s) until at least n dockableWindows.patchControls calls arrive.
+func (h *fakeHost) waitForPatches(n int) bool {
+	for i := 0; i < 200; i++ {
+		h.mu.Lock()
+		got := len(h.patches)
+		h.mu.Unlock()
+		if got >= n {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// lastPatch returns the most recent PatchDockableWindowControlsArgs sent to the host.
+func (h *fakeHost) lastPatch() (wire.PatchDockableWindowControlsArgs, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.patches) == 0 {
+		return wire.PatchDockableWindowControlsArgs{}, false
+	}
+	return h.patches[len(h.patches)-1], true
+}
+
+// attrVariant reads a typed Variant previously written via attributes.set.
+func (h *fakeHost) attrVariant(doc uint64, set, name string) (types.Variant, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok := h.attrVariants[attrKey(doc, set, name)]
+	return v, ok
 }
 
 // errFake is the canned failure the fake returns for failOn.

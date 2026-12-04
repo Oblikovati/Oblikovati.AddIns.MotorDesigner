@@ -1,11 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Oblikovati Motor Designer">
-  <rect width="64" height="64" rx="12" fill="#1f2430"/>
-  <!-- stator ring with teeth and a rotor hub -->
-  <circle cx="32" cy="32" r="20" fill="none" stroke="#c8cdd8" stroke-width="4"/>
-  <g fill="#8893a5">
-    <rect x="30" y="8" width="4" height="8"/><rect x="30" y="48" width="4" height="8"/>
-    <rect x="8" y="30" width="8" height="4"/><rect x="48" y="30" width="8" height="4"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Electric Motor Designer">
+  <title>Electric Motor Designer</title>
+  <desc>radial-flux PMSM stator lamination, Amber copper coils, and Indigo/Coral rotor poles.</desc>
+  <g id="layer-body">
+    <circle cx="32" cy="32" r="24.5" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="2.0"/>
+    <circle cx="32" cy="32" r="16.5" class="f-icon-void-side s-icon-body-stroke" fill="#3A404F" stroke="#181B22" stroke-width="1.6"/>
   </g>
-  <circle cx="32" cy="32" r="9" fill="#7c5cff"/>
-  <rect x="30" y="23" width="4" height="18" fill="#3ddc97"/>
+  <g id="layer-accent">
+    <path d="M32,10.5 V16.5 M32,47.5 V53.5 M10.5,32 H16.5 M47.5,32 H53.5 M16.8,16.8 L21.2,21.2 M42.8,42.8 L47.2,47.2 M47.2,16.8 L42.8,21.2 M21.2,42.8 L16.8,47.2" class="s-accent-work" stroke="#F59E0B" stroke-width="4.2" stroke-linecap="round"/>
+    <circle cx="32" cy="32" r="10.2" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.8"/>
+    <circle cx="32" cy="32" r="4.0" class="f-accent-selection-bright s-icon-body-stroke" fill="#2DD4BF" stroke="#181B22" stroke-width="1.4"/>
+  </g>
 </svg>

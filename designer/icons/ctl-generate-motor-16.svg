@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Generate Motor Assembly">
+  <title>Generate Motor Assembly</title>
+  <desc>Synthesize 3D stator, rotor, magnets, coils, and shaft.</desc>
+  <g id="layer-body">
+    <circle cx="7.2" cy="7.5" r="5.5" class="f-icon-body-front s-icon-body-stroke" fill="#9EA6B8" stroke="#181B22" stroke-width="1.0"/>
+    <circle cx="7.2" cy="7.5" r="2.6" class="f-icon-mod-front" fill="#8172FA"/>
+  </g>
+  <g id="layer-badge">
+    <circle class="f-icon-cutout" cx="12.4" cy="12.4" r="3.5" fill="#121317"/>
+    <circle class="f-status-success" cx="12.4" cy="12.4" r="2.7" fill="#22C55E"/>
+    <path d="M12.4,11.0 V13.8 M11.0,12.4 H13.8" stroke="#FFFFFF" stroke-width="1.15" stroke-linecap="round"/>
+  </g>
+</svg>

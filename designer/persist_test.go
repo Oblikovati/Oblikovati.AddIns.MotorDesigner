@@ -2,7 +2,12 @@
 
 package designer
 
-import "testing"
+import (
+	"math"
+	"testing"
+
+	"oblikovati.org/api/wire"
+)
 
 // TestGenerateStampsSpecOnAssembly pins that Generate persists the design Spec onto the
 // Motor assembly, so a re-opened motor is recognisable as a motor-designer assembly and its
@@ -56,5 +61,62 @@ func TestLoadSpecOnNonMotorDocumentReportsAbsent(t *testing.T) {
 	}
 	if ok {
 		t.Errorf("an un-stamped document must not be recognised as a motor assembly")
+	}
+}
+
+// attributeUnsupportedHost wraps fakeHost and rejects all attribute RPCs, simulating a minimal
+// host fake that does not implement Document Attributes.
+type attributeUnsupportedHost struct {
+	inner *fakeHost
+}
+
+func (a *attributeUnsupportedHost) Call(method string, req []byte) ([]byte, error) {
+	if method == wire.MethodAttributesSet || method == wire.MethodAttributesGet {
+		return nil, errFake
+	}
+	return a.inner.Call(method, req)
+}
+
+func TestGenerateStampsElectromagneticMetadataAttributes(t *testing.T) {
+	h := &fakeHost{}
+	e := NewEngine(h)
+	spec := DefaultSpec()
+	res, err := e.Generate(spec)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	polesVar, ok := h.attrVariant(res.AssemblyID, MotorSpecSet, AttrPoles)
+	if !ok {
+		t.Fatal("missing poles attribute on assembly")
+	}
+	if poles, ok := polesVar.Integer(); !ok || poles != int64(spec.Poles) {
+		t.Errorf("poles attribute = %d (ok=%v), want %d", poles, ok, spec.Poles)
+	}
+	slotsVar, _ := h.attrVariant(res.AssemblyID, MotorSpecSet, AttrSlots)
+	if slots, ok := slotsVar.Integer(); !ok || slots != int64(spec.Slots) {
+		t.Errorf("slots attribute = %d (ok=%v), want %d", slots, ok, spec.Slots)
+	}
+	brVar, _ := h.attrVariant(res.MagnetDocID, MotorSpecSet, AttrMagnetBrT)
+	if br, ok := brVar.Double(); !ok || math.Abs(br-1.30) > 1e-6 {
+		t.Errorf("magnet Br attribute on Magnets doc = %g (ok=%v), want 1.30 T", br, ok)
+	}
+	jVar, _ := h.attrVariant(res.StatorDocID, MotorSpecSet, AttrCurrentDensityAmm2)
+	if j, ok := jVar.Double(); !ok || math.Abs(j-defaultCurrentDensityAmm2) > 1e-6 {
+		t.Errorf("current density attribute on Stator doc = %g (ok=%v), want %g", j, ok, defaultCurrentDensityAmm2)
+	}
+	roleVar, _ := h.attrVariant(res.RotorDocID, MotorSpecSet, AttrComponentRole)
+	if role, _ := roleVar.Str(); role != "rotor" {
+		t.Errorf("rotor component_role = %q, want \"rotor\"", role)
+	}
+}
+
+func TestGenerateGracefullyIgnoresUnsupportedAttributesFake(t *testing.T) {
+	minimal := &attributeUnsupportedHost{inner: &fakeHost{}}
+	res, err := NewEngine(minimal).Generate(DefaultSpec())
+	if err != nil {
+		t.Fatalf("Generate must succeed even when attributes RPC is unsupported: %v", err)
+	}
+	if res.AssemblyID == 0 || res.MagnetBodies != DefaultSpec().Poles {
+		t.Errorf("unexpected GenerateResult under attribute-less fake: %+v", res)
 	}
 }
